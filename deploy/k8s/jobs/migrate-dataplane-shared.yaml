@@ -1,0 +1,37 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: migrate-dataplane-shared
+  labels:
+    app.kubernetes.io/name: migrate-dataplane-shared
+    app.kubernetes.io/component: migration
+spec:
+  ttlSecondsAfterFinished: 600
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: migrate
+          image: localhost:5001/documesh-api:dev
+          command: ["/bin/migrate-dataplane"]
+          env:
+            - name: CONTROL_DB_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-control-credentials
+                  key: dsn
+            - name: SHARED_DB_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-shared-credentials
+                  key: dsn
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: app-secrets
+                  key: jwt_secret
+            - name: ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: app-secrets
+                  key: encryption_key

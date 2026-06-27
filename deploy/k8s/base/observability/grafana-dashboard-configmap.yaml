@@ -1,0 +1,61 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: grafana-dashboards
+data:
+  documesh.json: |
+    {
+      "title": "DocuMesh — PaperTrail",
+      "uid": "documesh-main",
+      "panels": [
+        {
+          "title": "HTTP Request Rate",
+          "type": "graph",
+          "targets": [
+            {"expr": "rate(http_requests_total[5m])", "legendFormat": "{{method}} {{route}} {{status}}"}
+          ]
+        },
+        {
+          "title": "HTTP Latency p99",
+          "type": "graph",
+          "targets": [
+            {"expr": "histogram_quantile(0.99, rate(http_request_duration_seconds_bucket[5m]))", "legendFormat": "p99"}
+          ]
+        },
+        {
+          "title": "Documents Uploaded (ThePile vs TheVelvetRope)",
+          "type": "stat",
+          "targets": [
+            {"expr": "sum(documents_uploaded_total) by (tier)", "legendFormat": "{{tier}}"}
+          ]
+        },
+        {
+          "title": "Queue Depth (InboxZeroNever)",
+          "type": "gauge",
+          "targets": [
+            {"expr": "queue_depth", "legendFormat": "{{queue}}"}
+          ]
+        },
+        {
+          "title": "Search Requests by Mode",
+          "type": "graph",
+          "targets": [
+            {"expr": "rate(search_requests_total[5m])", "legendFormat": "search"}
+          ]
+        },
+        {
+          "title": "LLM Request Latency",
+          "type": "graph",
+          "targets": [
+            {"expr": "histogram_quantile(0.95, rate(llm_request_duration_seconds_bucket[5m]))", "legendFormat": "p95 {{provider}}"}
+          ]
+        },
+        {
+          "title": "DB Connections In Use",
+          "type": "graph",
+          "targets": [
+            {"expr": "db_connections_in_use", "legendFormat": "{{pool}}"}
+          ]
+        }
+      ]
+    }

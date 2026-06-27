@@ -1,0 +1,38 @@
+# Binaries
+backend/bin/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binary
+*.test
+
+# Go build cache
+/tmp/
+
+# Node
+frontend/node_modules/
+frontend/dist/
+frontend/.env.local
+
+# Secrets (never commit real values)
+**/*-credentials-real.yaml
+**/*.secret.yaml
+.env
+.env.local
+.env.*.local
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Kind kubeconfig
+kubeconfig-*.yaml

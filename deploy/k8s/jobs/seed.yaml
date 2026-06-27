@@ -1,0 +1,52 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: seed
+  labels:
+    app.kubernetes.io/name: seed
+    app.kubernetes.io/component: seed
+spec:
+  ttlSecondsAfterFinished: 600
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: seed
+          image: localhost:5001/documesh-api:dev
+          command: ["/bin/seed"]
+          env:
+            - name: CONTROL_DB_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-control-credentials
+                  key: dsn
+            - name: SHARED_DB_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-shared-credentials
+                  key: dsn
+            - name: DEDICATED_DB_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-dedicated-demo-credentials
+                  key: dsn
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: app-secrets
+                  key: jwt_secret
+            - name: ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: app-secrets
+                  key: encryption_key
+            - name: MINIO_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: minio-credentials
+                  key: access_key
+            - name: MINIO_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: minio-credentials
+                  key: secret_key

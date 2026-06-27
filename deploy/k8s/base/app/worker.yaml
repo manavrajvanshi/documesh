@@ -1,0 +1,97 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  labels:
+    app.kubernetes.io/name: worker
+    app.kubernetes.io/component: worker
+    app.kubernetes.io/part-of: documesh
+  annotations:
+    zamp.dev/codename: "unstructure-your-heart"
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: worker
+        app.kubernetes.io/component: worker
+      annotations:
+        documesh.dev/deployed-at: "DEPLOY_STAMP"
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+        prometheus.io/path: "/metrics"
+    spec:
+      containers:
+        - name: worker
+          image: localhost:5001/documesh-worker:dev
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 9090
+              name: metrics
+          env:
+            - name: CONTROL_DB_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-control-credentials
+                  key: dsn
+            - name: SHARED_DB_DSN
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-shared-credentials
+                  key: dsn
+            - name: MINIO_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: minio-credentials
+                  key: access_key
+            - name: MINIO_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: minio-credentials
+                  key: secret_key
+            - name: REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: redis-credentials
+                  key: url
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: app-secrets
+                  key: jwt_secret
+            - name: ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: app-secrets
+                  key: encryption_key
+            - name: EASTER_EGGS_ENABLED
+              valueFrom:
+                configMapKeyRef:
+                  name: app-config
+                  key: EASTER_EGGS_ENABLED
+            - name: OCR_URL
+              value: "http://ocr:8080"
+          volumeMounts:
+            - name: app-config
+              mountPath: /config/app.yaml
+              subPath: app.yaml
+            - name: llm-config
+              mountPath: /config/llm.yaml
+              subPath: llm.yaml
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "200m"
+            limits:
+              memory: "1Gi"
+              cpu: "1000m"
+      volumes:
+        - name: app-config
+          configMap:
+            name: app-config
+        - name: llm-config
+          configMap:
+            name: llm-defaults

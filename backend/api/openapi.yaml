@@ -1,0 +1,598 @@
+openapi: 3.1.0
+info:
+  title: PaperTrail Document Processor API
+  version: 0.1.0
+  description: Plane-aware document processing API with shared and dedicated data-plane routing.
+servers:
+  - url: /api/v1
+security:
+  - bearerAuth: []
+paths:
+  /auth/register:
+    post:
+      security: []
+      summary: Register with email and password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AuthCredentials"
+      responses:
+        "201":
+          description: Token pair
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenPair"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /auth/login:
+    post:
+      security: []
+      summary: Login with email and password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AuthCredentials"
+      responses:
+        "200":
+          description: Token pair
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenPair"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /auth/refresh:
+    post:
+      security: []
+      summary: Refresh access token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refresh_token]
+              properties:
+                refresh_token:
+                  type: string
+      responses:
+        "200":
+          description: Token pair
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TokenPair"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /auth/oauth/{provider}/start:
+    get:
+      security: []
+      summary: Start OAuth flow stub
+      parameters:
+        - $ref: "#/components/parameters/Provider"
+      responses:
+        "200":
+          description: OAuth provider configuration stub
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /auth/oauth/{provider}/callback:
+    get:
+      security: []
+      summary: OAuth callback stub
+      parameters:
+        - $ref: "#/components/parameters/Provider"
+      responses:
+        "501":
+          description: OAuth callback not implemented
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+  /users/me/plan:
+    get:
+      summary: Get billing plan and current usage
+      responses:
+        "200":
+          description: Plan limits and counters
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Plan"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /billing/upgrade:
+    post:
+      summary: Request premium dedicated data-plane provisioning
+      responses:
+        "202":
+          description: Provisioning accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, message]
+                properties:
+                  status:
+                    type: string
+                    enum: [provisioning, active]
+                  message:
+                    type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /users/me/tenant:
+    get:
+      summary: Get resolved tenant routing metadata
+      responses:
+        "200":
+          description: Tenant routing metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Tenant"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /users/me/llm-settings:
+    get:
+      summary: Get per-user LLM provider settings
+      responses:
+        "200":
+          description: Current LLM settings
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LLMSettings"
+    put:
+      summary: Save per-user LLM provider settings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LLMSettingsUpdate"
+      responses:
+        "200":
+          description: Saved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: saved
+        "400":
+          $ref: "#/components/responses/BadRequest"
+  /documents:
+    get:
+      summary: List user documents
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: Document page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, limit, offset]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Document"
+                  limit:
+                    type: integer
+                  offset:
+                    type: integer
+    post:
+      summary: Upload a document and enqueue processing
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        "201":
+          description: Created document
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DocumentUpload"
+        "402":
+          $ref: "#/components/responses/PremiumRequired"
+  /documents/{id}:
+    parameters:
+      - $ref: "#/components/parameters/DocumentID"
+    get:
+      summary: Get a document by ID
+      responses:
+        "200":
+          description: Document
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Document"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      summary: Delete a document
+      responses:
+        "204":
+          description: Deleted
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /documents/{id}/redaction:
+    parameters:
+      - $ref: "#/components/parameters/DocumentID"
+    get:
+      summary: Get redaction regions
+      responses:
+        "200":
+          description: Redaction session
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RedactionSession"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      summary: Save redaction regions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [regions]
+              properties:
+                regions:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/RedactionRegion"
+      responses:
+        "204":
+          description: Saved
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /search:
+    get:
+      summary: Search documents with keyword FTS and semantic vector search
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: min_rank
+          in: query
+          description: Minimum cosine similarity (0–1) for semantic hits.
+          schema:
+            type: number
+            format: float
+            minimum: 0
+            maximum: 1
+            default: 0
+      responses:
+        "200":
+          description: Search results
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [keyword_results, semantic_results, query]
+                properties:
+                  keyword_results:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SearchResult"
+                  semantic_results:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/SearchResult"
+                  query:
+                    type: string
+                  min_rank:
+                    type: number
+                    format: float
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "402":
+          $ref: "#/components/responses/PremiumRequired"
+  /users/me/stats:
+    get:
+      summary: Get merged data-plane stats and control-plane usage
+      responses:
+        "200":
+          description: User stats
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatsResponse"
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    DocumentID:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    Provider:
+      name: provider
+      in: path
+      required: true
+      schema:
+        type: string
+        enum: [google, github]
+  responses:
+    BadRequest:
+      description: Bad request
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Unauthorized:
+      description: Authentication required
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    NotFound:
+      description: Missing or unauthorized resource
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    Conflict:
+      description: Conflict
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+    PremiumRequired:
+      description: Plan limit exceeded
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum: [BAD_REQUEST, UNAUTHORIZED, FORBIDDEN, NOT_FOUND, EMAIL_TAKEN, INVALID_CREDENTIALS, INVALID_TOKEN, PREMIUM_REQUIRED, INTERNAL]
+            message:
+              type: string
+            details:
+              type: object
+    AuthCredentials:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          minLength: 8
+    TokenPair:
+      type: object
+      required: [access_token, refresh_token, expires_in]
+      properties:
+        access_token:
+          type: string
+        refresh_token:
+          type: string
+        expires_in:
+          type: integer
+    Plan:
+      type: object
+      required: [plan, uploads_this_month, max_uploads_per_month, searches_this_month, max_searches_per_month]
+      properties:
+        plan:
+          type: string
+          enum: [free, premium]
+        uploads_this_month:
+          type: integer
+        max_uploads_per_month:
+          type: integer
+        searches_this_month:
+          type: integer
+        max_searches_per_month:
+          type: integer
+    Tenant:
+      type: object
+      required: [tenant_id, tier, status, bucket]
+      properties:
+        tenant_id:
+          type: string
+          format: uuid
+        tier:
+          type: string
+          enum: [shared, dedicated]
+        status:
+          type: string
+          enum: [active, provisioning, migrating, failed]
+        bucket:
+          type: string
+    LLMSettings:
+      type: object
+      properties:
+        provider:
+          type: string
+        model_default:
+          type: string
+        key_preview:
+          type: string
+    LLMSettingsUpdate:
+      type: object
+      required: [provider]
+      properties:
+        provider:
+          type: string
+          enum: [openai, anthropic, custom, ollama, noop]
+        api_key:
+          type: string
+        model_default:
+          type: string
+    Document:
+      type: object
+      required: [id, user_id, filename, mime_type, size_bytes, storage_key, status, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+          format: uuid
+        filename:
+          type: string
+        mime_type:
+          type: string
+        size_bytes:
+          type: integer
+          format: int64
+        storage_key:
+          type: string
+        status:
+          type: string
+          enum: [pending, processing, ready, failed]
+        extracted_json:
+          type: object
+        created_at:
+          type: string
+          format: date-time
+    DocumentUpload:
+      type: object
+      required: [document_id, status, storage_key]
+      properties:
+        document_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+        storage_key:
+          type: string
+    RedactionSession:
+      type: object
+      required: [document_id, regions]
+      properties:
+        document_id:
+          type: string
+          format: uuid
+        regions:
+          type: array
+          items:
+            $ref: "#/components/schemas/RedactionRegion"
+    RedactionRegion:
+      type: object
+      required: [page, x, y, width, height]
+      properties:
+        page:
+          type: integer
+        x:
+          type: number
+        y:
+          type: number
+        width:
+          type: number
+        height:
+          type: number
+    SearchResult:
+      type: object
+      required: [document_id, filename, snippet, rank]
+      properties:
+        document_id:
+          type: string
+        filename:
+          type: string
+        snippet:
+          type: string
+        rank:
+          type: number
+          format: float
+    StatsResponse:
+      type: object
+      properties:
+        documents:
+          type: object
+          properties:
+            upload_count:
+              type: integer
+            largest_docs:
+              type: array
+              items:
+                $ref: "#/components/schemas/DocumentSummary"
+            most_searched:
+              type: array
+              items:
+                $ref: "#/components/schemas/SearchSummary"
+        usage:
+          type: object
+          properties:
+            period:
+              type: string
+            uploads_count:
+              type: integer
+            search_count:
+              type: integer
+            llm_tokens:
+              type: integer
+              format: int64
+    DocumentSummary:
+      type: object
+      properties:
+        id:
+          type: string
+        filename:
+          type: string
+        size_bytes:
+          type: integer
+          format: int64
+    SearchSummary:
+      type: object
+      properties:
+        query:
+          type: string
+        count:
+          type: integer

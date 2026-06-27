@@ -1,0 +1,1 @@
+{"sessionId":"0f87a4","runId":"pre-fix","hypothesisId":"D","location":"SearchPanel.tsx:search","message":"search response received","data":{"query":"go","keywordResultCount":1,"keywordRows":[{"documentId":"294659f1-8cc1-489d-be50-629dc6980fdf","filename":"Manav-Rajvanshi-Resume.pdf","snippetLen":2159,"headlineBTags":6,"uiHighlightCount":6}]},"timestamp":1782577455842}

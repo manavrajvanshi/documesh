@@ -1,0 +1,27 @@
+# Dockerfile.api — PaperTrail API server
+# Multi-stage build; final image is distroless for minimal attack surface.
+
+FROM golang:1.24-alpine AS builder
+WORKDIR /src
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /bin/api       ./cmd/api
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /bin/seed      ./cmd/seed
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /bin/migrate-control    ./cmd/migrate/control
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /bin/reembed     ./cmd/reembed
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /bin/migrate-dataplane  ./cmd/migrate/dataplane
+
+FROM gcr.io/distroless/static-debian12 AS api
+COPY --from=builder /bin/api /bin/api
+COPY --from=builder /bin/seed /bin/seed
+COPY --from=builder /bin/migrate-control /bin/migrate-control
+COPY --from=builder /bin/reembed /bin/reembed
+COPY --from=builder /bin/migrate-dataplane /bin/migrate-dataplane
+COPY migrations /migrations
+COPY api /api
+
+EXPOSE 8080
+ENTRYPOINT ["/bin/api"]

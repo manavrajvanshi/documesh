@@ -1,0 +1,25 @@
+# Dockerfile.ocr — Tesseract OCR sidecar (scanned PDFs + images)
+
+FROM golang:1.24-bookworm AS builder
+WORKDIR /src
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /bin/ocr ./cmd/ocr
+
+FROM debian:bookworm-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+    tesseract-ocr \
+    tesseract-ocr-eng \
+    poppler-utils \
+    ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /bin/ocr /bin/ocr
+
+ENV PORT=8080
+EXPOSE 8080
+ENTRYPOINT ["/bin/ocr"]

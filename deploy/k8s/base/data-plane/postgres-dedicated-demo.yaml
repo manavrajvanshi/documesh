@@ -1,0 +1,64 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres-dedicated-demo
+  labels:
+    app.kubernetes.io/name: postgres-dedicated-demo
+    app.kubernetes.io/component: database
+    app.kubernetes.io/part-of: documesh
+  annotations:
+    zamp.dev/codename: "the-velvet-rope"
+    zamp.dev/plane: "data"
+    zamp.dev/tier: "dedicated"
+spec:
+  serviceName: postgres-dedicated-demo
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: postgres-dedicated-demo
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: postgres-dedicated-demo
+        app.kubernetes.io/component: database
+    spec:
+      containers:
+        - name: postgres
+          image: pgvector/pgvector:pg16
+          ports:
+            - containerPort: 5432
+          env:
+            - name: POSTGRES_DB
+              value: docmesh_data_dedicated_demo
+            - name: POSTGRES_USER
+              value: docmesh
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-dedicated-demo-credentials
+                  key: password
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "docmesh", "-d", "docmesh_data_dedicated_demo"]
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          resources:
+            requests:
+              memory: "512Mi"
+              cpu: "200m"
+            limits:
+              memory: "1Gi"
+              cpu: "1000m"
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 10Gi

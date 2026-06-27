@@ -1,0 +1,23 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: llm-defaults
+data:
+  llm.yaml: |
+    default_provider: ollama
+
+    providers:
+      ollama:
+        base_url: "http://ollama:11434"
+        embed_model: "nomic-embed-text"
+        chat_model: "llama3.2"
+      openai:
+        base_url: "https://api.openai.com/v1"
+        embed_model: "text-embedding-3-small"
+        chat_model: "gpt-4o-mini"
+      anthropic:
+        base_url: "https://api.anthropic.com"
+        chat_model: "claude-3-5-haiku-latest"
+      noop:
+        embed_model: "noop"
+        chat_model: "noop"

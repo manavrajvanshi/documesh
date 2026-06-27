@@ -1,0 +1,61 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ocr
+  labels:
+    app.kubernetes.io/name: ocr
+    app.kubernetes.io/component: ocr
+    app.kubernetes.io/part-of: documesh
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ocr
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ocr
+        app.kubernetes.io/component: ocr
+      annotations:
+        documesh.dev/deployed-at: "DEPLOY_STAMP"
+    spec:
+      containers:
+        - name: ocr
+          image: localhost:5001/documesh-ocr:dev
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 8080
+              name: http
+          env:
+            - name: PORT
+              value: "8080"
+            - name: MAX_BODY_BYTES
+              value: "52428800"
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "200m"
+            limits:
+              memory: "512Mi"
+              cpu: "1000m"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ocr
+  labels:
+    app.kubernetes.io/name: ocr
+    app.kubernetes.io/component: ocr
+spec:
+  selector:
+    app.kubernetes.io/name: ocr
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080

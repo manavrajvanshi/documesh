@@ -1,0 +1,46 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-config
+data:
+  EASTER_EGGS_ENABLED: "false"
+  app.yaml: |
+    server:
+      port: 8080
+      cors_origins:
+        - "http://localhost:3000"
+        - "http://documesh.local"
+      max_upload_bytes: 52428800
+      rate_limit:
+        auth_per_minute: 20
+        search_per_minute: 60
+
+    billing:
+      free_tier:
+        max_uploads_per_month: 50
+        max_searches_per_month: 200
+        semantic_search_enabled: false
+      premium_tier:
+        max_uploads_per_month: 5000
+        max_searches_per_month: 50000
+        semantic_search_enabled: true
+
+    tenancy:
+      shared_bucket: "shared-bucket"
+      dedicated_provisioning_enabled: true
+
+    extraction:
+      ocr_enabled: true
+      ocr_url: http://ocr:8080
+
+    features:
+      easter_eggs_enabled: false
+      oauth_enabled: false
+
+    observability:
+      log_level: info
+      log_format: json
+      metrics_enabled: true
+      tracing_enabled: true
+      otlp_endpoint: "otel-collector:4317"
+      service_name: "paper-trail"
