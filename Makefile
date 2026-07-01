@@ -7,10 +7,10 @@ IMAGE_TAG       ?= dev
 NAMESPACE       := documesh
 KUSTOMIZE_BASE  := deploy/k8s/overlays/local
 EASTER_EGGS_ENABLED ?= true
-HOSTS_LINE      := 127.0.0.1 documesh.local grafana.documesh.local minio.documesh.local jaeger.documesh.local
+HOSTS_LINE      := 127.0.0.1 documesh.local grafana.documesh.local minio.documesh.local jaeger.documesh.local logs.documesh.local
 
 .PHONY: help deploy clean cluster-up cluster-down build-images push-images deploy-local undeploy \
-        migrate seed print-access hosts-install hosts-uninstall logs test lint eggs
+        migrate seed print-access hosts-install hosts-uninstall logs test test-integration test-functional lint eggs
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-20s\033[0m %s\n", $$1, $$2}'
@@ -124,6 +124,7 @@ print-access: ## Print local URLs and optional /etc/hosts hint
 	@echo "  Grafana: http://grafana.documesh.local"
 	@echo "  MinIO:   http://minio.documesh.local"
 	@echo "  Jaeger:  http://jaeger.documesh.local"
+	@echo "  Logs:    http://logs.documesh.local"
 	@echo ""
 	@echo "If those hostnames do not resolve, add this line to /etc/hosts:"
 	@echo "  $(HOSTS_LINE)"
@@ -158,8 +159,15 @@ logs: ## Stream API logs
 
 ## ── Dev ──────────────────────────────────────────────────────────────────────
 
-test: ## Run backend tests
-	cd backend && go test ./...
+test: ## Run backend unit tests and frontend tests
+	cd backend && go vet ./... && go test ./...
+	cd frontend && npm test
+
+test-integration: ## Run backend integration tests (requires Docker)
+	cd backend && go test -tags=integration -count=1 ./test/integration/...
+
+test-functional: ## Run post-deploy API smoke tests
+	cd backend && go test -tags=functional -count=1 ./test/functional/...
 
 lint: ## Run linters
 	cd backend && go vet ./...

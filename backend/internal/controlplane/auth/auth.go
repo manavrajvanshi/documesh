@@ -19,6 +19,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/zamp/document-processor/internal/controlplane"
+	"github.com/zamp/document-processor/internal/controlplane/audit"
 	httputil "github.com/zamp/document-processor/internal/platform/http"
 )
 
@@ -32,11 +33,12 @@ const (
 type Service struct {
 	store     *controlplane.ControlStore
 	jwtSecret []byte
+	audit     *audit.Logger
 }
 
 // NewService creates an auth.Service.
-func NewService(store *controlplane.ControlStore, jwtSecret string) *Service {
-	return &Service{store: store, jwtSecret: []byte(jwtSecret)}
+func NewService(store *controlplane.ControlStore, jwtSecret string, auditLogger *audit.Logger) *Service {
+	return &Service{store: store, jwtSecret: []byte(jwtSecret), audit: auditLogger}
 }
 
 // ── Domain types ─────────────────────────────────────────────────────────────
@@ -96,8 +98,8 @@ func (s *Service) Register(w http.ResponseWriter, r *http.Request) {
 
 	user, err := s.createUser(r.Context(), req.Email, req.Password)
 	if err != nil {
-		if errors.Is(err, errEmailTaken) {
-			httputil.WriteError(w, http.StatusConflict, "EMAIL_TAKEN", "email already registered")
+		if errors.Is(err, ErrEmailTaken) {
+			httputil.WriteMappedError(w, err)
 			return
 		}
 		slog.ErrorContext(r.Context(), "auth: register user", "error", err)
@@ -127,13 +129,14 @@ func (s *Service) Login(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// Constant-time response to prevent user enumeration.
 		_ = bcrypt.CompareHashAndPassword([]byte("$2a$12$placeholder"), []byte(req.Password))
-		httputil.WriteError(w, http.StatusUnauthorized, "INVALID_CREDENTIALS", "invalid credentials")
+		s.logLoginFailed(r, uuid.Nil, "unknown_email")
+		httputil.WriteMappedError(w, ErrInvalidCredentials)
 		return
 	}
 
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.Password)); err != nil {
-		s.recordFailedLogin(r.Context(), user.ID, r.RemoteAddr)
-		httputil.WriteError(w, http.StatusUnauthorized, "INVALID_CREDENTIALS", "invalid credentials")
+		s.logLoginFailed(r, user.ID, "invalid_password")
+		httputil.WriteMappedError(w, ErrInvalidCredentials)
 		return
 	}
 
@@ -141,6 +144,11 @@ func (s *Service) Login(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		httputil.WriteInternalError(w)
 		return
+	}
+
+	if s.audit != nil {
+		s.audit.Log(r.Context(), user.ID, audit.ActionAuthLoginSuccess, "user", user.ID.String(),
+			httputil.RequestMeta(r, nil), r.RemoteAddr)
 	}
 
 	httputil.WriteJSON(w, http.StatusOK, pair)
@@ -212,7 +220,11 @@ func (s *Service) Middleware(next http.Handler) http.Handler {
 
 // ── Internal helpers ──────────────────────────────────────────────────────────
 
-var errEmailTaken = errors.New("email already registered")
+// ErrEmailTaken is returned when registering with an existing email.
+var ErrEmailTaken = errors.New("email already registered")
+
+// ErrInvalidCredentials is returned for failed login attempts.
+var ErrInvalidCredentials = errors.New("invalid credentials")
 
 func (s *Service) createUser(ctx context.Context, email, password string) (*User, error) {
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcryptCost)
@@ -229,7 +241,7 @@ func (s *Service) createUser(ctx context.Context, email, password string) (*User
 
 	if err != nil {
 		if strings.Contains(err.Error(), "duplicate key") || strings.Contains(err.Error(), "unique") {
-			return nil, errEmailTaken
+			return nil, ErrEmailTaken
 		}
 		return nil, fmt.Errorf("insert user: %w", err)
 	}
@@ -314,12 +326,16 @@ func (s *Service) parseAccessToken(tokenStr string) (*Claims, error) {
 	return &claims, nil
 }
 
-func (s *Service) recordFailedLogin(ctx context.Context, userID uuid.UUID, remoteAddr string) {
-	// Audit log entry — "Bouncer sighed audibly" on 5th attempt (log only, not returned to client).
-	slog.WarnContext(ctx, "auth: failed login attempt",
+func (s *Service) logLoginFailed(r *http.Request, userID uuid.UUID, reason string) {
+	slog.WarnContext(r.Context(), "auth: failed login attempt",
 		"user_id", userID,
-		"remote_addr", remoteAddr,
+		"remote_addr", r.RemoteAddr,
+		"reason", reason,
 	)
+	if s.audit != nil {
+		s.audit.Log(r.Context(), userID, audit.ActionAuthLoginFailed, "user", userID.String(),
+			httputil.RequestMeta(r, map[string]any{"reason": reason}), r.RemoteAddr)
+	}
 }
 
 func bearerToken(r *http.Request) string {

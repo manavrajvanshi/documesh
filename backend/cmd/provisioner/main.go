@@ -21,11 +21,15 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/zamp/document-processor/internal/controlplane"
 	"github.com/zamp/document-processor/internal/platform/config"
 	"github.com/zamp/document-processor/internal/platform/observability"
 	"github.com/zamp/document-processor/internal/platform/storage"
 )
+
+const metricsPort = 9091
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
@@ -37,8 +41,21 @@ func main() {
 		os.Exit(1)
 	}
 
+	if cfg.Observability.ServiceName == "" || cfg.Observability.ServiceName == "paper-trail" {
+		cfg.Observability.ServiceName = "documesh-provisioner"
+	}
 	observability.InitLogger(cfg.Observability)
-	slog.Info("MovingDay provisioner starting", "service", cfg.Observability.ServiceName)
+	slog.Info("MovingDay provisioner starting")
+
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(prometheus.NewGoCollector(), prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}))
+	_ = observability.NewMetrics(reg)
+
+	go func() {
+		if err := observability.StartMetricsServer(ctx, metricsPort, reg); err != nil {
+			slog.Error("metrics server failed", "error", err)
+		}
+	}()
 
 	controlStore, err := controlplane.NewControlStore(cfg.Secrets.ControlDBDSN)
 	if err != nil {

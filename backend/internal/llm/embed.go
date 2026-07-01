@@ -41,5 +41,6 @@ func ApplyEmbedPrefix(texts []string, purpose EmbedPurpose, embedModel string) [
 
 // EmbedTexts embeds texts with the correct task prefix for the provider's embed model.
 func EmbedTexts(ctx context.Context, p Provider, embedModel string, texts []string, purpose EmbedPurpose) ([][]float32, error) {
-	return p.Embed(ctx, ApplyEmbedPrefix(texts, purpose, embedModel))
+	return EmbedTextsInstrumented(ctx, globalMetrics, p, embedModel, texts, purpose)
 }
+

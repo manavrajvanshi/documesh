@@ -5,10 +5,10 @@ package http
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"runtime/debug"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,30 +19,32 @@ import (
 	"github.com/zamp/document-processor/internal/platform/observability"
 )
 
-// contextKey is the private type for context values to avoid collisions.
-type contextKey string
-
-const (
-	contextKeyRequestID contextKey = "request_id"
-	contextKeyUserID    contextKey = "user_id"
-)
-
 // RequestIDFromContext retrieves the request ID from ctx, or "" if absent.
 func RequestIDFromContext(ctx context.Context) string {
-	v, _ := ctx.Value(contextKeyRequestID).(string)
-	return v
+	return observability.RequestIDFromContext(ctx)
 }
 
 // UserIDFromContext retrieves the authenticated user ID from ctx.
 // Returns uuid.Nil if the request is unauthenticated.
 func UserIDFromContext(ctx context.Context) uuid.UUID {
-	v, _ := ctx.Value(contextKeyUserID).(uuid.UUID)
-	return v
+	return observability.UserIDFromContext(ctx)
 }
 
 // WithUserID returns a context annotated with the authenticated user ID.
 func WithUserID(ctx context.Context, id uuid.UUID) context.Context {
-	return context.WithValue(ctx, contextKeyUserID, id)
+	return observability.WithUserID(ctx, id)
+}
+
+// RequestMeta builds audit metadata with request_id and remote_addr.
+func RequestMeta(r *http.Request, extra map[string]any) map[string]any {
+	meta := map[string]any{
+		"request_id":  RequestIDFromContext(r.Context()),
+		"remote_addr": r.RemoteAddr,
+	}
+	for k, v := range extra {
+		meta[k] = v
+	}
+	return meta
 }
 
 // MiddlewareFunc is the standard middleware type.
@@ -69,7 +71,7 @@ func RequestID(next http.Handler) http.Handler {
 		if id == "" {
 			id = uuid.New().String()
 		}
-		ctx := context.WithValue(r.Context(), contextKeyRequestID, id)
+		ctx := observability.WithRequestID(r.Context(), id)
 		w.Header().Set("X-Request-ID", id)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
@@ -82,9 +84,8 @@ func Recover(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if rec := recover(); rec != nil {
-				slog.Error("panic recovered",
-					"request_id", RequestIDFromContext(r.Context()),
-					"path", r.URL.Path,
+				observability.LoggerFromContext(r.Context()).Error("panic recovered",
+					"path", routePattern(r),
 					"panic", fmt.Sprintf("%v", rec),
 					"stack", string(debug.Stack()),
 				)
@@ -116,10 +117,9 @@ func Logging(next http.Handler) http.Handler {
 		rec := &responseRecorder{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(rec, r)
 
-		slog.InfoContext(r.Context(), "request",
-			"request_id", RequestIDFromContext(r.Context()),
+		observability.LoggerFromContext(r.Context()).Info("request",
 			"method", r.Method,
-			"path", r.URL.Path,
+			"path", routePattern(r),
 			"status", rec.status,
 			"duration_ms", time.Since(start).Milliseconds(),
 			"user_agent", r.UserAgent(),
@@ -136,11 +136,11 @@ func Tracing(next http.Handler) http.Handler {
 	tracer := otel.Tracer("platform/http")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := propagator.Extract(r.Context(), propagation.HeaderCarrier(r.Header))
-		ctx, span := tracer.Start(ctx, r.Method+" "+r.URL.Path)// trace.WithSpanKind(trace.SpanKindServer),  // omit to avoid import cycle
+		ctx, span := tracer.Start(ctx, r.Method+" "+routePattern(r))
 
 		span.SetAttributes(
 			attribute.String("http.method", r.Method),
-			attribute.String("http.path", r.URL.Path),
+			attribute.String("http.route", routePattern(r)),
 		)
 		defer span.End()
 		next.ServeHTTP(w, r.WithContext(ctx))
@@ -168,8 +168,68 @@ func MetricsMiddleware(m *observability.Metrics) MiddlewareFunc {
 	}
 }
 
+// routeTemplates maps raw URL paths to low-cardinality route labels for metrics.
+var (
+	routeTemplatesMu sync.RWMutex
+	routeTemplates   = map[string]string{
+		"/healthz":                              "/healthz",
+		"/readyz":                               "/readyz",
+		"/metrics":                              "/metrics",
+		"/api/v1/healthz":                       "/api/v1/healthz",
+		"/api/v1/openapi.json":                  "/api/v1/openapi.json",
+		"/api/v1/auth/register":                 "POST /api/v1/auth/register",
+		"/api/v1/auth/login":                    "POST /api/v1/auth/login",
+		"/api/v1/auth/refresh":                  "POST /api/v1/auth/refresh",
+		"/api/v1/documents":                     "/api/v1/documents",
+		"/api/v1/search":                        "GET /api/v1/search",
+		"/api/v1/users/me/plan":                 "GET /api/v1/users/me/plan",
+		"/api/v1/users/me/stats":              "GET /api/v1/users/me/stats",
+		"/api/v1/users/me/tenant":               "GET /api/v1/users/me/tenant",
+		"/api/v1/users/me/llm-settings":       "/api/v1/users/me/llm-settings",
+		"/api/v1/billing/upgrade":               "POST /api/v1/billing/upgrade",
+		"/api/v1/yeet":                          "GET /api/v1/yeet",
+	}
+)
+
+// RegisterRouteTemplate records a path → template mapping at mux registration time.
+func RegisterRouteTemplate(path, template string) {
+	routeTemplatesMu.Lock()
+	defer routeTemplatesMu.Unlock()
+	routeTemplates[path] = template
+}
+
 // routePattern extracts a low-cardinality route label from the request.
-// Uses URL path as the label (suitable for Go 1.22; upgrade to r.Pattern in 1.23+).
 func routePattern(r *http.Request) string {
-	return r.URL.Path
+	if p := r.Pattern; p != "" {
+		return p
+	}
+	path := r.URL.Path
+	routeTemplatesMu.RLock()
+	if tmpl, ok := routeTemplates[path]; ok {
+		routeTemplatesMu.RUnlock()
+		return tmpl
+	}
+	routeTemplatesMu.RUnlock()
+
+	// Heuristic fallbacks for parameterized paths.
+	switch {
+	case matchPrefix(path, "/api/v1/documents/") && matchSuffix(path, "/redaction"):
+		return "/api/v1/documents/{id}/redaction"
+	case matchPrefix(path, "/api/v1/documents/"):
+		return "/api/v1/documents/{id}"
+	case matchPrefix(path, "/api/v1/auth/oauth/") && matchSuffix(path, "/start"):
+		return "GET /api/v1/auth/oauth/{provider}/start"
+	case matchPrefix(path, "/api/v1/auth/oauth/") && matchSuffix(path, "/callback"):
+		return "GET /api/v1/auth/oauth/{provider}/callback"
+	default:
+		return path
+	}
+}
+
+func matchPrefix(s, prefix string) bool {
+	return len(s) >= len(prefix) && s[:len(prefix)] == prefix
+}
+
+func matchSuffix(s, suffix string) bool {
+	return len(s) >= len(suffix) && s[len(s)-len(suffix):] == suffix
 }

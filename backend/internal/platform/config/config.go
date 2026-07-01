@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"encoding/base64"
+
 	"gopkg.in/yaml.v3"
 )
 
@@ -83,12 +85,14 @@ type LLMConfig struct {
 
 // ObservabilityConfig controls metrics, tracing, and log behaviour.
 type ObservabilityConfig struct {
-	LogLevel       string `yaml:"log_level"`
-	LogFormat      string `yaml:"log_format"`
-	MetricsEnabled bool   `yaml:"metrics_enabled"`
-	TracingEnabled bool   `yaml:"tracing_enabled"`
-	OTLPEndpoint   string `yaml:"otlp_endpoint"`
-	ServiceName    string `yaml:"service_name"`
+	LogLevel         string  `yaml:"log_level"`
+	LogFormat        string  `yaml:"log_format"`
+	Environment      string  `yaml:"environment"`
+	MetricsEnabled   bool    `yaml:"metrics_enabled"`
+	TracingEnabled   bool    `yaml:"tracing_enabled"`
+	OTLPEndpoint     string  `yaml:"otlp_endpoint"`
+	ServiceName      string  `yaml:"service_name"`
+	TraceSampleRatio float64 `yaml:"trace_sample_ratio"`
 }
 
 // FeatureFlags toggles optional features without code changes.
@@ -152,11 +156,13 @@ func defaults() *Config {
 			},
 		},
 		Observability: ObservabilityConfig{
-			LogLevel:       "info",
-			LogFormat:      "json",
-			MetricsEnabled: true,
-			TracingEnabled: false,
-			ServiceName:    "paper-trail",
+			LogLevel:         "info",
+			LogFormat:        "json",
+			Environment:      "local",
+			MetricsEnabled:   true,
+			TracingEnabled:   false,
+			ServiceName:      "paper-trail",
+			TraceSampleRatio: 0.1,
 		},
 		Features: FeatureFlags{
 			EasterEggsEnabled: false,
@@ -240,7 +246,7 @@ func loadYAML(path string, cfg *Config) error {
 	cfg.Tenancy.DedicatedProvisioningEnabled = a.Tenancy.DedicatedProvisioningEnabled
 	cfg.Extraction = a.Extraction
 	cfg.Features = a.Features
-	if a.Observability.ServiceName != "" {
+	if a.Observability.ServiceName != "" || a.Observability.Environment != "" {
 		cfg.Observability = a.Observability
 	}
 
@@ -303,6 +309,20 @@ func applyEnvOverrides(cfg *Config) {
 	if v := os.Getenv("LOG_LEVEL"); v != "" {
 		cfg.Observability.LogLevel = v
 	}
+	if v := os.Getenv("LOG_FORMAT"); v != "" {
+		cfg.Observability.LogFormat = v
+	}
+	if v := os.Getenv("SERVICE_NAME"); v != "" {
+		cfg.Observability.ServiceName = v
+	}
+	if v := os.Getenv("DEPLOYMENT_ENVIRONMENT"); v != "" {
+		cfg.Observability.Environment = v
+	}
+	if v := os.Getenv("TRACE_SAMPLE_RATIO"); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			cfg.Observability.TraceSampleRatio = f
+		}
+	}
 	if v := os.Getenv("LLM_DEFAULT_PROVIDER"); v != "" {
 		cfg.LLM.DefaultProvider = v
 	}
@@ -324,7 +344,7 @@ func applyEnvOverrides(cfg *Config) {
 	}
 }
 
-// validateSecrets returns an error listing every missing required secret.
+// validateSecrets returns an error listing every missing or weak required secret.
 func validateSecrets(s *SecretsConfig) error {
 	var missing []string
 	if s.ControlDBDSN == "" {
@@ -342,5 +362,22 @@ func validateSecrets(s *SecretsConfig) error {
 	if len(missing) > 0 {
 		return fmt.Errorf("config: missing required environment variables: %s", strings.Join(missing, ", "))
 	}
+
+	const minJWTSecretLen = 32
+	if len(s.JWTSecret) < minJWTSecretLen {
+		return fmt.Errorf("config: JWT_SECRET must be at least %d characters", minJWTSecretLen)
+	}
+
+	if !validEncryptionKey(s.EncryptionKey) {
+		return fmt.Errorf("config: ENCRYPTION_KEY must be 32 bytes (base64-encoded or raw)")
+	}
+
 	return nil
+}
+
+func validEncryptionKey(key string) bool {
+	if decoded, err := base64.StdEncoding.DecodeString(key); err == nil && len(decoded) == 32 {
+		return true
+	}
+	return len(key) == 32
 }

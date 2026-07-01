@@ -3,6 +3,10 @@ kind: Kustomization
 
 resources:
   - prometheus.yaml
+  - prometheus-rules.yaml
   - grafana.yaml
   - otel-collector.yaml
   - grafana-dashboard-configmap.yaml
+  - opensearch.yaml
+  - opensearch-dashboards.yaml
+  - fluent-bit.yaml

@@ -1,0 +1,58 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-rules
+  labels:
+    app.kubernetes.io/name: prometheus
+    app.kubernetes.io/component: observability
+data:
+  documesh-alerts.yaml: |
+    groups:
+      - name: documesh
+        rules:
+          - alert: HighErrorRate
+            expr: |
+              (
+                sum(rate(http_requests_total{status=~"5.."}[5m]))
+                /
+                sum(rate(http_requests_total[5m]))
+              ) > 0.05
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "DocuMesh API 5xx error rate above 5%"
+              description: "More than 5% of HTTP requests returned 5xx for the last 5 minutes."
+
+          - alert: QueueBacklog
+            expr: queue_depth{queue="queue:jobs"} > 100
+            for: 10m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Worker queue backlog is high"
+              description: "queue:jobs depth has exceeded 100 for 10 minutes."
+
+          - alert: LLMLatencyHigh
+            expr: |
+              histogram_quantile(0.99, sum(rate(llm_request_duration_seconds_bucket[5m])) by (le)) > 30
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "LLM p99 latency is high"
+              description: "LLM request p99 latency exceeded 30 seconds."
+
+          - alert: PostgresConnectionsHigh
+            expr: |
+              (
+                sum(db_connections_in_use)
+                /
+                sum(db_connections_in_use + 1)
+              ) > 0.8
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Postgres connection pool usage is high"
+              description: "db_connections_in_use exceeds 80% of observed pool capacity."

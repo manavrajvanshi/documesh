@@ -3,11 +3,14 @@
 FROM golang:1.24-bookworm AS builder
 WORKDIR /src
 
+ARG VERSION=dev
+ARG COMMIT=unknown
+
 COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /bin/ocr ./cmd/ocr
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w -X github.com/zamp/document-processor/internal/platform/observability.Version=${VERSION:-dev} -X github.com/zamp/document-processor/internal/platform/observability.Commit=${COMMIT:-unknown}" -o /bin/ocr ./cmd/ocr
 
 FROM debian:bookworm-slim
 RUN apt-get update \

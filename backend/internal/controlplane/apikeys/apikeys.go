@@ -18,6 +18,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/zamp/document-processor/internal/controlplane"
+	"github.com/zamp/document-processor/internal/controlplane/audit"
 	httputil "github.com/zamp/document-processor/internal/platform/http"
 )
 
@@ -34,11 +35,12 @@ type APIKey struct {
 type Repository struct {
 	store         *controlplane.ControlStore
 	encryptionKey []byte // 32-byte AES-256 key
+	audit         *audit.Logger
 }
 
 // NewRepository creates a key repository.
 // encryptionKeyHex must be the hex-encoded ENCRYPTION_KEY secret.
-func NewRepository(store *controlplane.ControlStore, encryptionKey string) (*Repository, error) {
+func NewRepository(store *controlplane.ControlStore, encryptionKey string, auditLogger *audit.Logger) (*Repository, error) {
 	key, err := base64.StdEncoding.DecodeString(encryptionKey)
 	if err != nil || len(key) != 32 {
 		// Try raw bytes if not base64.
@@ -48,7 +50,7 @@ func NewRepository(store *controlplane.ControlStore, encryptionKey string) (*Rep
 			return nil, fmt.Errorf("apikeys: encryption key must be 32 bytes (base64-encoded or raw)")
 		}
 	}
-	return &Repository{store: store, encryptionKey: key}, nil
+	return &Repository{store: store, encryptionKey: key, audit: auditLogger}, nil
 }
 
 // LLMSettingsResponse is the JSON shape for GET /users/me/llm-settings.
@@ -116,6 +118,11 @@ func (r *Repository) PutSettings(w http.ResponseWriter, req *http.Request) {
 	if dbErr != nil {
 		httputil.WriteInternalError(w)
 		return
+	}
+
+	if r.audit != nil {
+		r.audit.Log(req.Context(), userID, audit.ActionAPIKeyUpdate, "api_key", body.Provider,
+			httputil.RequestMeta(req, map[string]any{"provider": body.Provider}), req.RemoteAddr)
 	}
 
 	httputil.WriteJSON(w, http.StatusOK, map[string]string{"status": "saved"})

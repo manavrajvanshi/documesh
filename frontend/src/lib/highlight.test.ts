@@ -5,7 +5,7 @@ describe("splitByQueryTerms", () => {
   it("highlights whole words only", () => {
     const parts = splitByQueryTerms("current parent rental", "rent");
     const matches = parts.filter((part) => part.match).map((part) => part.text.toLowerCase());
-    expect(matches).toEqual(["rental"]);
+    expect(matches).toEqual([]);
   });
 
   it("highlights multiple query terms on word boundaries", () => {

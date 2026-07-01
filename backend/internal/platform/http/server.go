@@ -2,6 +2,7 @@
 package http
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -29,6 +30,8 @@ type ServerOptions struct {
 	Registry          prometheus.Gatherer
 	ReadinessChecker  ReadinessChecker
 	EasterEggsEnabled bool
+	Version           string
+	Commit            string
 }
 
 // NewServer constructs a Server with the middleware chain applied.
@@ -37,8 +40,8 @@ func NewServer(apiMux http.Handler, opts ServerOptions) *Server {
 	root := http.NewServeMux()
 
 	// Health and observability endpoints — no auth middleware.
-	root.HandleFunc("GET /healthz", livenessHandler(opts.EasterEggsEnabled))
-	root.HandleFunc("GET /api/v1/healthz", livenessHandler(opts.EasterEggsEnabled))
+	root.HandleFunc("GET /healthz", livenessHandler(opts.EasterEggsEnabled, opts.Version, opts.Commit))
+	root.HandleFunc("GET /api/v1/healthz", livenessHandler(opts.EasterEggsEnabled, opts.Version, opts.Commit))
 	root.HandleFunc("GET /readyz", readinessHandler(opts.ReadinessChecker, opts.EasterEggsEnabled))
 	root.Handle("GET /metrics", promhttp.HandlerFor(
 		opts.Registry,
@@ -77,24 +80,22 @@ func (s *Server) ListenAndServe() error {
 }
 
 // Shutdown gracefully drains the server with the provided context.
-func (s *Server) Shutdown(ctx interface{ Done() <-chan struct{} }) error {
-	// ctx must satisfy context.Context; typed as interface to avoid import cycle.
-	if c, ok := ctx.(interface {
-		Done() <-chan struct{}
-		Err() error
-		Deadline() (time.Time, bool)
-		Value(any) any
-	}); ok {
-		_ = c
-	}
-	return nil
+func (s *Server) Shutdown(ctx context.Context) error {
+	return s.inner.Shutdown(ctx)
 }
 
-func livenessHandler(easterEggsEnabled bool) http.HandlerFunc {
+func livenessHandler(easterEggsEnabled bool, version, commit string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		fmt.Fprintf(w, `{"status":"ok"%s}`, moodFragment(r, easterEggsEnabled))
+		if version == "" {
+			version = "dev"
+		}
+		if commit == "" {
+			commit = "unknown"
+		}
+		fmt.Fprintf(w, `{"status":"ok","version":%q,"commit":%q%s}`,
+			version, commit, moodFragment(r, easterEggsEnabled))
 	}
 }
 

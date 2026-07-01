@@ -28,7 +28,7 @@ func TestPlaneSeparation_ControlplaneAcceptsOnlyControlStore(t *testing.T) {
 	// If any of these lines fail to compile, the plane boundary is broken.
 	var cs *controlplane.ControlStore
 
-	_ = auth.NewService(cs, "secret")
+	_ = auth.NewService(cs, "secret", nil)
 	_ = billing.NewService(cs, config.BillingConfig{})
 	_ = tenants.NewRepository(cs)
 	_ = usage.NewRepository(cs)

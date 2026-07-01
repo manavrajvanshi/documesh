@@ -25,6 +25,7 @@ import (
 // ── Logging ──────────────────────────────────────────────────────────────────
 
 // InitLogger configures the global slog logger according to ObservabilityConfig.
+// Default attributes: service.name, service.version, deployment.environment.
 func InitLogger(cfg config.ObservabilityConfig) {
 	level := slog.LevelInfo
 	switch strings.ToLower(cfg.LogLevel) {
@@ -44,7 +45,29 @@ func InitLogger(cfg config.ObservabilityConfig) {
 		handler = slog.NewTextHandler(os.Stdout, opts)
 	}
 
-	slog.SetDefault(slog.New(handler))
+	version := resolveVersion()
+	serviceName := cfg.ServiceName
+	if serviceName == "" {
+		serviceName = "documesh"
+	}
+	environment := cfg.Environment
+	if environment == "" {
+		environment = "local"
+	}
+
+	logger := slog.New(handler).With(
+		"service.name", serviceName,
+		"service.version", version,
+		"deployment.environment", environment,
+	)
+	slog.SetDefault(logger)
+}
+
+func resolveVersion() string {
+	if v := os.Getenv("VERSION"); v != "" {
+		return v
+	}
+	return Version
 }
 
 // ── Prometheus metrics ────────────────────────────────────────────────────────
@@ -149,19 +172,27 @@ func InitTracer(ctx context.Context, cfg config.ObservabilityConfig) (ShutdownFu
 		return nil, fmt.Errorf("observability: otlp exporter: %w", err)
 	}
 
+	version := resolveVersion()
 	res, err := resource.New(ctx,
 		resource.WithAttributes(
 			semconv.ServiceName(cfg.ServiceName),
+			semconv.ServiceVersion(version),
 		),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("observability: otel resource: %w", err)
 	}
 
+	ratio := cfg.TraceSampleRatio
+	if ratio <= 0 {
+		ratio = 0.1
+	}
+	sampler := sdktrace.ParentBased(sdktrace.TraceIDRatioBased(ratio))
+
 	tp := sdktrace.NewTracerProvider(
 		sdktrace.WithBatcher(exp),
 		sdktrace.WithResource(res),
-		sdktrace.WithSampler(sdktrace.AlwaysSample()),
+		sdktrace.WithSampler(sampler),
 	)
 	otel.SetTracerProvider(tp)
 
@@ -175,4 +206,29 @@ func InitTracer(ctx context.Context, cfg config.ObservabilityConfig) (ShutdownFu
 // Tracer returns a named tracer from the global provider.
 func Tracer(name string) trace.Tracer {
 	return otel.Tracer(name)
+}
+
+// TraceIDFromContext returns the hex trace ID from the active span, or "".
+func TraceIDFromContext(ctx context.Context) string {
+	sc := trace.SpanFromContext(ctx).SpanContext()
+	if !sc.IsValid() {
+		return ""
+	}
+	return sc.TraceID().String()
+}
+
+// ContextWithRemoteTraceID attaches a remote trace ID to ctx for worker job correlation.
+func ContextWithRemoteTraceID(ctx context.Context, traceIDHex string) context.Context {
+	if traceIDHex == "" {
+		return ctx
+	}
+	tid, err := trace.TraceIDFromHex(traceIDHex)
+	if err != nil {
+		return ctx
+	}
+	sc := trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID: tid,
+		Remote:  true,
+	})
+	return trace.ContextWithSpanContext(ctx, sc)
 }

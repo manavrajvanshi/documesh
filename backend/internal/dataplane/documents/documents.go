@@ -19,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/zamp/document-processor/internal/controlplane/audit"
 	"github.com/zamp/document-processor/internal/dataplane"
 	httputil "github.com/zamp/document-processor/internal/platform/http"
 )
@@ -201,6 +202,7 @@ type Handler struct {
 	store             *dataplane.DataStore
 	enqueue           EnqueueFunc
 	easterEggsEnabled bool
+	audit             *audit.Logger
 }
 
 // EnqueueFunc enqueues a worker job after document metadata has been persisted.
@@ -210,11 +212,18 @@ type EnqueueFunc func(ctx context.Context, doc *Document) error
 // HandlerOptions toggles optional, non-functional handler behavior.
 type HandlerOptions struct {
 	EasterEggsEnabled bool
+	Audit             *audit.Logger
 }
 
 // NewHandler creates a document HTTP handler.
 func NewHandler(store *dataplane.DataStore) *Handler {
 	return &Handler{repo: NewRepository(store), store: store}
+}
+
+// WithAudit returns a copy of the handler with audit logging enabled.
+func (h *Handler) WithAudit(a *audit.Logger) *Handler {
+	h.audit = a
+	return h
 }
 
 // NewHandlerWithQueue creates a document handler that enqueues processing jobs.
@@ -229,6 +238,7 @@ func NewHandlerWithQueueOptions(store *dataplane.DataStore, enqueue EnqueueFunc,
 		store:             store,
 		enqueue:           enqueue,
 		easterEggsEnabled: opts.EasterEggsEnabled,
+		audit:             opts.Audit,
 	}
 }
 
@@ -308,6 +318,14 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if h.audit != nil {
+		h.audit.Log(r.Context(), userID, audit.ActionDocumentUpload, "document", doc.ID.String(),
+			httputil.RequestMeta(r, map[string]any{
+				"filename":   doc.Filename,
+				"size_bytes": doc.SizeBytes,
+			}), r.RemoteAddr)
+	}
+
 	httputil.WriteJSON(w, http.StatusCreated, map[string]any{
 		"document_id": doc.ID,
 		"status":      doc.Status,
@@ -353,7 +371,7 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 
 	doc, err := h.repo.GetForUser(r.Context(), userID, docID)
 	if errors.Is(err, ErrNotFound) {
-		httputil.WriteNotFound(w)
+		httputil.WriteMappedError(w, err)
 		return
 	}
 	if err != nil {
@@ -379,11 +397,16 @@ func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.repo.DeleteForUser(r.Context(), userID, docID); errors.Is(err, ErrNotFound) {
-		httputil.WriteNotFound(w)
+		httputil.WriteMappedError(w, err)
 		return
 	} else if err != nil {
 		httputil.WriteInternalError(w)
 		return
+	}
+
+	if h.audit != nil {
+		h.audit.Log(r.Context(), userID, audit.ActionDocumentDelete, "document", docID.String(),
+			httputil.RequestMeta(r, nil), r.RemoteAddr)
 	}
 
 	w.WriteHeader(http.StatusNoContent)

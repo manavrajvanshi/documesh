@@ -66,10 +66,12 @@ func main() {
 	}
 
 	// ── 2. Observability ──────────────────────────────────────────────────────
+	if cfg.Observability.ServiceName == "" || cfg.Observability.ServiceName == "paper-trail" {
+		cfg.Observability.ServiceName = "documesh-api"
+	}
 	observability.InitLogger(cfg.Observability)
 
-	slog.Info("PaperTrail starting up…", "motto", "We put the PDF in de-PDF",
-		"service", cfg.Observability.ServiceName)
+	slog.Info("PaperTrail starting up…", "motto", "We put the PDF in de-PDF")
 
 	shutdownTracer, err := observability.InitTracer(ctx, cfg.Observability)
 	if err != nil {
@@ -80,6 +82,7 @@ func main() {
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(prometheus.NewGoCollector(), prometheus.NewProcessCollector(prometheus.ProcessCollectorOpts{}))
 	metrics := observability.NewMetrics(reg)
+	llm.SetMetrics(metrics)
 
 	// ── 3. Control-plane DB ───────────────────────────────────────────────────
 	controlStore, err := controlplane.NewControlStore(cfg.Secrets.ControlDBDSN)
@@ -103,6 +106,7 @@ func main() {
 		EncryptionKey:  cfg.Secrets.EncryptionKey,
 		StorageFactory: storageFactory,
 		MaxCachedPools: cfg.Tenancy.MaxCachedConnectionPools,
+		Metrics:        metrics,
 	})
 	if err != nil {
 		slog.Error("tenant resolver init failed", "error", err)
@@ -111,11 +115,11 @@ func main() {
 	defer resolver.CloseAll()
 
 	// ── 5. Service layer ──────────────────────────────────────────────────────
-	authSvc := auth.NewService(controlStore, cfg.Secrets.JWTSecret)
+	auditLogger := audit.NewLogger(controlStore)
+	authSvc := auth.NewService(controlStore, cfg.Secrets.JWTSecret, auditLogger)
 	billingSvc := billing.NewService(controlStore, cfg.Billing)
 	usageRepo := usage.NewRepository(controlStore)
-	auditLogger := audit.NewLogger(controlStore)
-	keyRepo, err := apikeys.NewRepository(controlStore, cfg.Secrets.EncryptionKey)
+	keyRepo, err := apikeys.NewRepository(controlStore, cfg.Secrets.EncryptionKey, auditLogger)
 	if err != nil {
 		slog.Error("apikeys repository init failed", "error", err)
 		os.Exit(1)
@@ -132,14 +136,11 @@ func main() {
 	// Redis queue for async document processing.
 	rdb := redis.NewClient(redisOptions(cfg.Secrets.RedisURL))
 
-	// Suppress unused variable warning for audit until richer audit hooks are wired.
-	_ = auditLogger
-
 	// ── 7. HTTP routing ───────────────────────────────────────────────────────
 
 	// Per-request data-plane handler factory.
 	// Each request resolves the user's DataStore via TenantResolver then builds handlers.
-	apiMux := buildAPIMux(cfg, authSvc, billingSvc, usageRepo, keyRepo, resolver, llmRegistry, rdb, metrics)
+	apiMux := buildAPIMux(cfg, authSvc, billingSvc, usageRepo, keyRepo, resolver, llmRegistry, rdb, metrics, auditLogger)
 
 	server := httputil.NewServer(apiMux, httputil.ServerOptions{
 		Port:              cfg.Server.Port,
@@ -148,9 +149,35 @@ func main() {
 		IdleTimeout:       cfg.Server.IdleTimeout,
 		Metrics:           metrics,
 		Registry:          reg,
-		ReadinessChecker:  apiReadinessChecker{controlStore: controlStore},
+		ReadinessChecker: apiReadinessChecker{
+			controlStore:   controlStore,
+			rdb:            rdb,
+			resolver:       resolver,
+			storageFactory: storageFactory,
+			sharedBucket:   cfg.Tenancy.SharedBucket,
+		},
 		EasterEggsEnabled: cfg.Features.EasterEggsEnabled,
+		Version:           observability.Version,
+		Commit:            observability.Commit,
 	})
+
+	observability.StartDBConnectionCollector(ctx, 30*time.Second, metrics,
+		observability.DBPool{Label: "control", DB: controlStore.DB},
+	)
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				for _, pool := range resolver.DBPools() {
+					metrics.DBConnectionsInUse.WithLabelValues(pool.Label).Set(float64(pool.DB.Stats().InUse))
+				}
+			}
+		}
+	}()
 
 	// ── 8. Start ──────────────────────────────────────────────────────────────
 	go func() {
@@ -161,6 +188,11 @@ func main() {
 
 	<-ctx.Done()
 	slog.Info("shutdown signal received — draining…")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		slog.Error("server shutdown failed", "error", err)
+	}
 }
 
 // buildAPIMux constructs the /api/v1/* mux with auth middleware applied.
@@ -175,16 +207,21 @@ func buildAPIMux(
 	llmRegistry *llm.Registry,
 	rdb *redis.Client,
 	metrics *observability.Metrics,
+	auditLogger *audit.Logger,
 ) http.Handler {
 	mux := http.NewServeMux()
-	messages := appcopy.For(cfg.Features.EasterEggsEnabled)
+
+	authRateLimit := httputil.RateLimit(cfg.Server.RateLimit.AuthPerMinute, time.Minute)
+	wrapAuth := func(h http.HandlerFunc) http.Handler {
+		return authRateLimit(http.HandlerFunc(h))
+	}
 
 	// ── Auth endpoints (no JWT required) ────────────────────────────────────
-	mux.HandleFunc("POST /api/v1/auth/register", authSvc.Register)
-	mux.HandleFunc("POST /api/v1/auth/login", authSvc.Login)
-	mux.HandleFunc("POST /api/v1/auth/refresh", authSvc.Refresh)
-	mux.HandleFunc("GET /api/v1/auth/oauth/{provider}/start", authSvc.OAuthStart)
-	mux.HandleFunc("GET /api/v1/auth/oauth/{provider}/callback", authSvc.OAuthCallback)
+	mux.Handle("POST /api/v1/auth/register", wrapAuth(authSvc.Register))
+	mux.Handle("POST /api/v1/auth/login", wrapAuth(authSvc.Login))
+	mux.Handle("POST /api/v1/auth/refresh", wrapAuth(authSvc.Refresh))
+	mux.Handle("GET /api/v1/auth/oauth/{provider}/start", wrapAuth(authSvc.OAuthStart))
+	mux.Handle("GET /api/v1/auth/oauth/{provider}/callback", wrapAuth(authSvc.OAuthCallback))
 	mux.HandleFunc("GET /api/v1/openapi.json", serveOpenAPI)
 
 	// Easter egg: GET /api/v1/yeet (when enabled)
@@ -212,7 +249,9 @@ func buildAPIMux(
 			return
 		}
 		if err := billingSvc.CheckUploadQuota(r.Context(), userID, counter.UploadsCount); errors.Is(err, billing.ErrQuotaExceeded) {
-			httputil.WritePremiumRequired(w, messages.Premium402)
+			auditLogger.Log(r.Context(), userID, audit.ActionBillingQuotaExceeded, "billing", "upload",
+				httputil.RequestMeta(r, map[string]any{"quota": "upload"}), r.RemoteAddr)
+			httputil.WriteMappedError(w, err)
 			return
 		} else if err != nil {
 			httputil.WriteInternalError(w)
@@ -225,11 +264,15 @@ func buildAPIMux(
 			return
 		}
 		enqueue := func(ctx context.Context, doc *documents.Document) error {
+			traceID := observability.TraceIDFromContext(ctx)
+			if traceID == "" {
+				traceID = httputil.RequestIDFromContext(ctx)
+			}
 			payload := map[string]any{
 				"tenant_id":   tenant.ID,
 				"user_id":     doc.UserID,
 				"document_id": doc.ID,
-				"trace_id":    httputil.RequestIDFromContext(ctx),
+				"trace_id":    traceID,
 			}
 			b, err := json.Marshal(payload)
 			if err != nil {
@@ -250,6 +293,7 @@ func buildAPIMux(
 		}
 		documents.NewHandlerWithQueueOptions(ds, enqueue, documents.HandlerOptions{
 			EasterEggsEnabled: cfg.Features.EasterEggsEnabled,
+			Audit:             auditLogger,
 		}).Upload(w, r)
 	})
 
@@ -259,7 +303,7 @@ func buildAPIMux(
 			httputil.WriteInternalError(w)
 			return
 		}
-		documents.NewHandler(ds).List(w, r)
+		documents.NewHandler(ds).WithAudit(auditLogger).List(w, r)
 	})
 
 	authed.HandleFunc("GET /api/v1/documents/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -268,7 +312,7 @@ func buildAPIMux(
 			httputil.WriteInternalError(w)
 			return
 		}
-		documents.NewHandler(ds).Get(w, r)
+		documents.NewHandler(ds).WithAudit(auditLogger).Get(w, r)
 	})
 
 	authed.HandleFunc("DELETE /api/v1/documents/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -277,7 +321,7 @@ func buildAPIMux(
 			httputil.WriteInternalError(w)
 			return
 		}
-		documents.NewHandler(ds).Delete(w, r)
+		documents.NewHandler(ds).WithAudit(auditLogger).Delete(w, r)
 	})
 
 	authed.HandleFunc("GET /api/v1/documents/{id}/redaction", func(w http.ResponseWriter, r *http.Request) {
@@ -298,7 +342,8 @@ func buildAPIMux(
 		redaction.NewHandler(ds).Put(w, r)
 	})
 
-	authed.HandleFunc("GET /api/v1/search", func(w http.ResponseWriter, r *http.Request) {
+	searchRateLimit := httputil.RateLimit(cfg.Server.RateLimit.SearchPerMinute, time.Minute)
+	authed.Handle("GET /api/v1/search", searchRateLimit(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		userID := httputil.UserIDFromContext(r.Context())
 		counter, err := usageRepo.Get(r.Context(), userID)
 		if err != nil {
@@ -306,7 +351,9 @@ func buildAPIMux(
 			return
 		}
 		if err := billingSvc.CheckSearchQuota(r.Context(), userID, counter.SearchCount); errors.Is(err, billing.ErrQuotaExceeded) {
-			httputil.WritePremiumRequired(w, messages.Premium402)
+			auditLogger.Log(r.Context(), userID, audit.ActionBillingQuotaExceeded, "billing", "search",
+				httputil.RequestMeta(r, map[string]any{"quota": "search"}), r.RemoteAddr)
+			httputil.WriteMappedError(w, err)
 			return
 		} else if err != nil {
 			httputil.WriteInternalError(w)
@@ -377,7 +424,7 @@ func buildAPIMux(
 			metrics.SearchRequestsTotal.Inc()
 		}
 		search.NewHandlerWithSemanticEmbedding(ds, semanticEmbedding, minRank).Query(w, r)
-	})
+	})))
 
 	authed.HandleFunc("GET /api/v1/users/me/stats", func(w http.ResponseWriter, r *http.Request) {
 		userID := httputil.UserIDFromContext(r.Context())
@@ -429,30 +476,51 @@ func buildAPIMux(
 }
 
 type apiReadinessChecker struct {
-	controlStore *controlplane.ControlStore
+	controlStore   *controlplane.ControlStore
+	rdb            *redis.Client
+	resolver       *tenancy.Resolver
+	storageFactory *storage.Factory
+	sharedBucket   string
 }
 
 func (c apiReadinessChecker) CheckReadiness() map[string]error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	return map[string]error{
+	checks := map[string]error{
 		"control_db": c.controlStore.Ping(ctx),
 	}
+	if c.rdb != nil {
+		checks["redis"] = c.rdb.Ping(ctx).Err()
+	}
+	if c.resolver != nil {
+		ds, err := c.resolver.SharedDataStore(ctx)
+		if err != nil {
+			checks["shared_db"] = err
+		} else {
+			checks["shared_db"] = ds.Ping(ctx)
+		}
+	}
+	if c.storageFactory != nil && c.sharedBucket != "" {
+		client, err := c.storageFactory.NewClient(c.sharedBucket, "")
+		if err != nil {
+			checks["minio"] = err
+		} else if pinger, ok := client.(interface{ Ping(context.Context) error }); ok {
+			checks["minio"] = pinger.Ping(ctx)
+		}
+	}
+	return checks
 }
 
 // resolveDataPlane extracts the user ID from context and calls TenantResolver.
-func resolveDataPlane(r *http.Request, resolver *tenancy.Resolver, metrics *observability.Metrics) (
+func resolveDataPlane(r *http.Request, resolver *tenancy.Resolver, _ *observability.Metrics) (
 	*tenants.Tenant, *dataplane.DataStore, error,
 ) {
 	userID := httputil.UserIDFromContext(r.Context())
 	tenant, ds, err := resolver.Resolve(r.Context(), userID)
 	if err != nil {
-		slog.ErrorContext(r.Context(), "resolver: resolve failed", "user_id", userID, "error", err)
+		observability.LoggerFromContext(r.Context()).Error("resolver: resolve failed", "error", err)
 		return nil, nil, err
-	}
-	if metrics != nil {
-		metrics.TenantResolverDuration.WithLabelValues(string(tenant.Tier)).Observe(0)
 	}
 	return tenant, ds, nil
 }

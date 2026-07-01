@@ -18,15 +18,17 @@ import (
 type Action string
 
 const (
-	ActionUserRegister    Action = "user.register"
-	ActionUserLogin       Action = "user.login"
-	ActionUserLoginFailed Action = "user.login_failed"
-	ActionDocumentUpload  Action = "document.upload"
-	ActionDocumentDelete  Action = "document.delete"
-	ActionDocumentAccess  Action = "document.access"
-	ActionBillingUpgrade  Action = "billing.upgrade"
-	ActionAPIKeyCreate    Action = "apikey.create"
-	ActionAPIKeyDelete    Action = "apikey.delete"
+	ActionUserRegister         Action = "user.register"
+	ActionAuthLoginSuccess     Action = "auth.login_success"
+	ActionAuthLoginFailed      Action = "auth.login_failed"
+	ActionDocumentUpload       Action = "document.upload"
+	ActionDocumentDelete       Action = "document.delete"
+	ActionDocumentAccess       Action = "document.access"
+	ActionBillingUpgrade       Action = "billing.upgrade"
+	ActionBillingQuotaExceeded Action = "billing.quota_exceeded"
+	ActionAPIKeyCreate         Action = "apikey.create"
+	ActionAPIKeyUpdate         Action = "apikey.update"
+	ActionAPIKeyDelete         Action = "apikey.delete"
 )
 
 // Entry is a single audit log record.

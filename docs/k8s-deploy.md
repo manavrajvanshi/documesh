@@ -27,7 +27,7 @@ deploy/k8s/base/
   data-plane/      postgres-shared, postgres-dedicated-demo, MinIO
   app/             api, worker, provisioner, frontend, Redis, Ollama, OCR
   config/          app-config and llm-defaults ConfigMaps
-  observability/   Prometheus, Grafana, OTel Collector, optional ServiceMonitor
+  observability/   Prometheus, Grafana, OTel Collector, Fluent Bit, OpenSearch, Dashboards
 ```
 
 ## Configuration
@@ -65,6 +65,7 @@ The provisioner uses the same data-plane migration binary for future dedicated t
 | `grafana.documesh.local` | Grafana (local overlay) |
 | `minio.documesh.local` | MinIO console (local overlay) |
 | `jaeger.documesh.local` | Jaeger UI (local overlay) |
+| `logs.documesh.local` | OpenSearch Dashboards (local overlay) |
 
 `make deploy` adds the required `/etc/hosts` entries. The kind cluster config maps host ports 80/443 to ingress-nginx.
 

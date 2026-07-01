@@ -15,6 +15,7 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -28,6 +29,7 @@ import (
 	"github.com/zamp/document-processor/internal/controlplane/tenants"
 	"github.com/zamp/document-processor/internal/dataplane"
 	"github.com/zamp/document-processor/internal/dataplane/search"
+	"github.com/zamp/document-processor/internal/platform/observability"
 )
 
 // StorageFactory creates a StorageClient scoped to a bucket.
@@ -45,6 +47,7 @@ type Resolver struct {
 	encryptionKey  []byte
 	storageFactory StorageFactory
 	maxPools       int
+	metrics        *observability.Metrics
 
 	mu    sync.Mutex
 	pools map[uuid.UUID]*dataplane.DataStore // keyed by tenant ID
@@ -58,6 +61,7 @@ type ResolverOptions struct {
 	EncryptionKey  string // base64 or raw 32-byte key
 	StorageFactory StorageFactory
 	MaxCachedPools int
+	Metrics        *observability.Metrics
 }
 
 // NewResolver creates the TenantResolver (Bouncer).
@@ -75,6 +79,7 @@ func NewResolver(opts ResolverOptions) (*Resolver, error) {
 		encryptionKey:  key,
 		storageFactory: opts.StorageFactory,
 		maxPools:       opts.MaxCachedPools,
+		metrics:        opts.Metrics,
 		pools:          make(map[uuid.UUID]*dataplane.DataStore),
 	}
 	if r.maxPools <= 0 {
@@ -107,7 +112,9 @@ func (r *Resolver) Resolve(ctx context.Context, userID uuid.UUID) (*tenants.Tena
 
 	tier := string(tenant.Tier)
 	elapsed := time.Since(start).Seconds()
-	_ = elapsed // Prometheus instrumentation in caller via metrics.TenantResolverDuration
+	if r.metrics != nil {
+		r.metrics.TenantResolverDuration.WithLabelValues(tier).Observe(elapsed)
+	}
 	slog.DebugContext(ctx, "tenancy: resolved",
 		"user_id", userID,
 		"tenant_id", tenant.ID,
@@ -266,6 +273,27 @@ func (r *Resolver) SharedDataStore(ctx context.Context) (*dataplane.DataStore, e
 	r.pools[fakeID] = ds
 	r.mu.Unlock()
 	return ds, nil
+}
+
+// DBPools returns all open data-plane pools for metrics collection.
+func (r *Resolver) DBPools() []observability.DBPool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	pools := make([]observability.DBPool, 0, len(r.pools))
+	for _, ds := range r.pools {
+		if ds != nil && ds.DB != nil && ds.PoolLabel != "" {
+			pools = append(pools, observability.DBPool{Label: ds.PoolLabel, DB: ds.DB})
+		}
+	}
+	return pools
+}
+
+// ControlDB returns the control-plane pool for metrics collection.
+func (r *Resolver) ControlDB() *sql.DB {
+	if r.controlStore == nil {
+		return nil
+	}
+	return r.controlStore.DB
 }
 
 // ── Encryption helpers ────────────────────────────────────────────────────────
