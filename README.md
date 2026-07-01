@@ -1,6 +1,7 @@
 # DocuMesh — Unstructured to Structured Document Processor
 
-> *PaperTrail*: We put the PDF in de-PDF.
+[![CI](https://github.com/manavrajvanshi/documesh/actions/workflows/ci.yaml/badge.svg)](https://github.com/manavrajvanshi/documesh/actions/workflows/ci.yaml)
+[![Docker Build](https://github.com/manavrajvanshi/documesh/actions/workflows/docker-build.yaml/badge.svg)](https://github.com/manavrajvanshi/documesh/actions/workflows/docker-build.yaml)
 
 A production-grade document ingestion and querying platform. Upload PDFs, images, Word docs, and plain text — get back structured, searchable, queryable data. Built for the Zamp Engineering interview round.
 
@@ -377,6 +378,14 @@ See [docs/development.md](docs/development.md) for more detail.
 Integration and functional tests use Go build tags so `go test ./...` stays fast in CI.
 
 CI (`.github/workflows/ci.yaml`) runs backend unit tests, integration tests, and frontend test + build on every push and PR.
+
+| Workflow | Trigger | What it does |
+|----------|---------|--------------|
+| [CI](.github/workflows/ci.yaml) | Push / PR to `main` or `master` | `go vet`, unit tests, integration tests, frontend lint/test/build |
+| [Docker Build](.github/workflows/docker-build.yaml) | Push / PR (backend or frontend paths) | Validates all service Dockerfiles build |
+| [Playwright E2E](.github/workflows/playwright.yaml) | Manual (`workflow_dispatch`) | Browser E2E against a deployed stack |
+
+[Dependabot](.github/dependabot.yml) opens weekly PRs for Go, npm, and GitHub Actions updates.
 
 See [docs/production-readiness.md](docs/production-readiness.md) for the full verification checklist.
 

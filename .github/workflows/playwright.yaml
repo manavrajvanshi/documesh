@@ -1,26 +1,50 @@
-name: Playwright
+name: Playwright E2E
 
+# Requires a running DocuMesh stack. Set repository variable PLAYWRIGHT_BASE_URL
+# (e.g. http://documesh.local or your staging URL) before running.
 on:
   workflow_dispatch:
+    inputs:
+      base_url:
+        description: "Base URL for the deployed frontend"
+        required: false
+        default: "http://documesh.local"
+        type: string
+
+permissions:
+  contents: read
 
 jobs:
   playwright:
+    name: Playwright E2E
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - name: Install frontend deps
-        working-directory: frontend
+
+      - name: Install dependencies
         run: npm ci
+
       - name: Install Playwright browsers
-        working-directory: frontend
         run: npx playwright install --with-deps chromium
+
       - name: Run Playwright tests
-        working-directory: frontend
         env:
-          PLAYWRIGHT_BASE_URL: ${{ vars.PLAYWRIGHT_BASE_URL || 'http://documesh.local' }}
+          PLAYWRIGHT_BASE_URL: ${{ inputs.base_url || vars.PLAYWRIGHT_BASE_URL || 'http://documesh.local' }}
         run: npm run test:e2e
+
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: frontend/playwright-report/
+          retention-days: 7
